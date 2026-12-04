@@ -226,7 +226,13 @@ internal sealed class ChatService : IChatService
             .ToArray();
     }
 
-    private static ChatCitation ToCitation(FeedbackSearchMatch match)
+    /// <summary>
+    /// Merges a search match with its Supabase row the way Python's rag.py retrieve_context did:
+    /// the row wins, Pinecone metadata is the fallback, and an empty string counts as missing
+    /// (Python's <c>a or b</c>). Deliberate difference: a start/end time of 0 is kept (Python's
+    /// <c>or</c> dropped it).
+    /// </summary>
+    internal static ChatCitation ToCitation(FeedbackSearchMatch match)
     {
         var chunk = match.Chunk;
         var metadata = match.SearchMatch.Metadata;
@@ -239,9 +245,10 @@ internal sealed class ChatService : IChatService
 
         return new ChatCitation(
             match.Rank,
+            match.SearchMatch.Score,
             match.AdjustedScore,
             match.SearchMatch.Id,
-            chunk?.Content ?? ReadMetadataString(metadata, "content") ?? ReadMetadataString(metadata, "text") ?? string.Empty,
+            Prefer(Prefer(chunk?.Content, ReadMetadataString(metadata, "content")), ReadMetadataString(metadata, "text")) ?? string.Empty,
             Prefer(chunk?.Source, ReadMetadataString(metadata, "source")),
             Prefer(chunk?.SourceType, ReadMetadataString(metadata, "source_type")) ?? "document",
             Prefer(chunk?.DocumentId, ReadMetadataString(metadata, "doc_id")),
@@ -257,8 +264,9 @@ internal sealed class ChatService : IChatService
             Prefer(chunk?.TranscriptVttUrl, ReadMetadataString(metadata, "vtt_url")));
     }
 
+    /// <summary>Python's <c>a or b</c> for strings: only null or "" counts as missing (whitespace does not).</summary>
     private static string? Prefer(string? preferred, string? fallback) =>
-        string.IsNullOrWhiteSpace(preferred) ? fallback : preferred;
+        string.IsNullOrEmpty(preferred) ? fallback : preferred;
 
     private static string? ReadMetadataString(
         IReadOnlyDictionary<string, JsonElement>? metadata,
@@ -312,22 +320,27 @@ internal sealed class ChatService : IChatService
         return null;
     }
 
-    private static string FormatContext(IReadOnlyList<ChatCitation> citations, int maximumLength)
+    /// <summary>
+    /// Port of Python's format_context(): each chunk is prefixed with [CHUNK_ID: ...] so the model can
+    /// cite it. Stops at the first chunk that would exceed <paramref name="maximumLength"/>. As in Python,
+    /// the "\n---\n" separators are not counted toward the limit. C# string.Length counts UTF-16 units and
+    /// Python len() counts code points, so the cutoff can differ only for text with emoji or rare symbols.
+    /// </summary>
+    internal static string FormatContext(IReadOnlyList<ChatCitation> citations, int maximumLength)
     {
         var parts = new List<string>();
         var totalLength = 0;
         foreach (var citation in citations)
         {
-            var titleLine = string.IsNullOrWhiteSpace(citation.SectionTitle)
+            var titleLine = string.IsNullOrEmpty(citation.SectionTitle)
                 ? string.Empty
                 : $"Title: {citation.SectionTitle}\n";
             var chunkText = $"[CHUNK_ID: {citation.ChunkId}]\nSource: {citation.Source ?? string.Empty}\n{titleLine}{citation.Text}\n";
-            var separatorLength = parts.Count == 0 ? 0 : 5; // "\n---\n"
-            if (totalLength + separatorLength + chunkText.Length > maximumLength)
+            if (totalLength + chunkText.Length > maximumLength)
                 break;
 
             parts.Add(chunkText);
-            totalLength += separatorLength + chunkText.Length;
+            totalLength += chunkText.Length;
         }
 
         return string.Join("\n---\n", parts);

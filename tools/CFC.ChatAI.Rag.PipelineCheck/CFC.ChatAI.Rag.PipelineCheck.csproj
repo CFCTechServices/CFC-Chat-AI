@@ -1,7 +1,8 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\CFC.ChatAI.Pinecone\CFC.ChatAI.Pinecone.csproj" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\..\src\CFC.ChatAI.ChatService\CFC.ChatAI.ChatService.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

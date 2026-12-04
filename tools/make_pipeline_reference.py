@@ -1,6 +1,8 @@
 """
 Record the full Python RAG pipeline output (retrieve_context + format_context) as the
-answer key for the C# RagPipeline parity check (tools/CFC.ChatAI.Rag.PipelineCheck).
+answer key for the C# retrieval parity checks: the offline xUnit replay in
+tests/CFC.ChatAI.ChatService.Tests/RetrievalParityTests.cs and the live check in
+tools/CFC.ChatAI.Rag.PipelineCheck (FeedbackService -> ChatService.ToCitation -> FormatContext).
 
 Feedback re-ranking is off so only retrieval, merge and formatting are compared.
 This uses the same questions as retrieval_reference.json. Configure the archived Python
@@ -48,6 +50,6 @@ for q in questions:
     })
     print(f"{len(chunks)} chunks  {q}")
 
-out_path = test_data / "pipeline_reference.json"
+out_path = REPO_ROOT / "tests" / "CFC.ChatAI.ChatService.Tests" / "TestData" / "pipeline_reference.json"
 out_path.write_text(json.dumps(records, ensure_ascii=False, indent=1), encoding="utf-8")
 print(f"Wrote {len(records)} questions to {out_path}")
