@@ -83,6 +83,32 @@ public sealed class ChatServiceTests
     }
 
     [Fact]
+    public async Task Image_relevance_threshold_uses_raw_pinecone_score_like_python()
+    {
+        // Python's _filter_and_rank_images read chunk["score"] (raw), not chunk["adjusted_score"].
+        const string boostedPath = "docs/doc-1/images/boosted-but-weak.png";
+        const string penalizedPath = "docs/doc-1/images/penalized-but-strong.png";
+        var repository = new FakeConversationRepository();
+        var feedback = new FakeFeedbackService(new FeedbackSearchResult(
+        [
+            new FeedbackSearchMatch(1, 0.35, new PineconeSearchMatch("weak", 0.25f, null),
+                new Chunk("weak", "doc-1", "Weak match.", ImagePaths: [boostedPath])),
+            new FeedbackSearchMatch(2, 0.25, new PineconeSearchMatch("strong", 0.35f, null),
+                new Chunk("strong", "doc-1", "Strong match.", ImagePaths: [penalizedPath])),
+        ]));
+        var completion = new FakeChatCompletionClient("Answer. [CHUNKS_CITED: weak, strong]");
+        using var provider = CreateProvider(repository, feedback, completion);
+        var service = provider.GetRequiredService<IChatService>();
+
+        var result = await service.SendMessageAsync("user-1", "token", "session-1", "Question?");
+
+        Assert.DoesNotContain($"[IMAGE: {boostedPath}]", completion.UserPrompt);
+        Assert.Contains($"[IMAGE: {penalizedPath}]", completion.UserPrompt);
+        Assert.Equal(0.25, result.Citations[0].Score, precision: 6);
+        Assert.Equal(0.35, result.Citations[0].AdjustedScore, precision: 6);
+    }
+
+    [Fact]
     public async Task SendMessage_throws_not_found_before_search_when_session_is_missing()
     {
         var repository = new FakeConversationRepository(sessionExists: false);

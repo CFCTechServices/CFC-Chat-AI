@@ -35,7 +35,7 @@ public sealed class ChatServiceOptions
     /// <summary>Maximum number of candidate document images to offer to the model.</summary>
     public int MaxImages { get; set; } = 3;
 
-    /// <summary>Minimum feedback-adjusted relevance score for an image candidate.</summary>
+    /// <summary>Minimum raw Pinecone similarity for an image candidate (Python used the raw score, not the feedback-adjusted one).</summary>
     public double MinimumImageScore { get; set; } = 0.3;
 
     internal bool IsAzureOpenAIConfigured =>

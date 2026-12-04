@@ -5,6 +5,7 @@ Run `dotnet test CFC.ChatAI.slnx` from the repository root. The default suite us
 ## Parity checks
 
 - `tests/CFC.ChatAI.Pinecone.Tests/TestData/` contains checked-in reference JSON. For example, `EmbeddingParityTests` compares the ONNX output against the Python model's output recorded by `tools/make_reference.py`. Include whitespace, Unicode and long inputs when expanding reference cases.
+- `tests/CFC.ChatAI.ChatService.Tests/RetrievalParityTests.cs` replays Python's recorded `retrieve_context`/`format_context` output (`TestData/pipeline_reference.json`) through the live chat path, `ChatService.ToCitation` and `ChatService.FormatContext`, and covers Python's merge and formatting rules. It needs no credentials and always runs. `tools/CFC.ChatAI.Rag.PipelineCheck` runs the same questions live and read-only through `FeedbackService` with reranking off.
 - `tools/make_document_reference.py`, `tools/make_pipeline_reference.py`, and `tools/make_retrieval_reference.py` use the archived Python implementation and [its dependencies](../../.archive/requirements.txt). Use matching, approved non-production providers for live retrieval comparisons; they are separate from the default tests.
 - The [offline upload parity harness](../tests/document-upload-parity-report.md#reproduction-and-verification) exercises checked-in synthetic fixtures across the two implementations without provider credentials.
 

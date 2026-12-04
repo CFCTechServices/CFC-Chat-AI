@@ -13,6 +13,8 @@
 2. Loads the most recent conversation messages and uses prior user/assistant entries as model history. The newly inserted question is not duplicated in history; it is sent once with the current RAG prompt.
 3. Calls `IFeedbackService.SearchAsync` with the question and `DefaultTopK`. Feedback handles Pinecone search, Supabase chunk hydration, and fail-open reranking/hydration. A Pinecone retrieval failure propagates.
 4. Builds ranked citations and a bounded context prompt. It offers up to `MaxImages` images from sufficiently relevant chunks and validates image markers in the model answer against those candidates.
+
+   Citation merging and context formatting are ports of Python's `rag.py` `retrieve_context` and `format_context` and are parity-tested against recorded Python output (`tests/CFC.ChatAI.ChatService.Tests/RetrievalParityTests.cs`). The Supabase row wins over Pinecone metadata, and `null` or `""` counts as missing, as with Python's `a or b`. A video start or end time of `0` is kept, which deliberately fixes a Python bug. Each citation carries both the raw Pinecone `score` and the feedback `adjusted_score`. Rank follows the adjusted score, but image relevance uses the raw score, as Python did. The 4,000-character context limit does not count the `\n---\n` separators, as in Python.
 5. Calls Azure OpenAI when configured. It strips `[IMAGE: ...]` and `[CHUNKS_CITED: ...]` markers from user-visible answer text and returns only verified image references. If Azure OpenAI is not configured or completion fails, it uses a concise summary of the retrieved text; cancellation is never swallowed.
 6. Inserts the assistant message. Its Supabase metadata contains snake-case `citations` and `relevant_images`, so a session reload can reconstruct the same context and images. The returned `ChatMessageResult` contains the saved message ID and timestamp.
 
@@ -64,7 +66,7 @@ ChatMessageResult result = await chatService.SendMessageAsync(
     cancellationToken);
 ```
 
-Keep API keys in a secret store or environment configuration. If all Azure OpenAI options are left empty, the service remains usable in fallback mode and summarizes retrieved text. Defaults mirror the existing Python workflow: five retrieval results, ten recent messages (including the current user message), 4,000 context characters, a 30-second Azure OpenAI network-operation timeout, temperature `0.2`, 500 output tokens, and at most three image candidates with adjusted score at least `0.3`.
+Keep API keys in a secret store or environment configuration. If all Azure OpenAI options are left empty, the service remains usable in fallback mode and summarizes retrieved text. Defaults mirror the existing Python workflow: five retrieval results, ten recent messages (including the current user message), 4,000 context characters, a 30-second Azure OpenAI network-operation timeout, temperature `0.2`, 500 output tokens, and at most three image candidates from chunks with raw Pinecone score at least `0.3`.
 
 The Azure adapter uses the official `Azure.AI.OpenAI` 2.0.0 package from the Azure .NET SDK repository (`AzureOpenAIClient.GetChatClient(...).CompleteChatAsync(...)`). The deployment name is used as the model identifier by that client; callers do not depend on SDK request/response types.
 
