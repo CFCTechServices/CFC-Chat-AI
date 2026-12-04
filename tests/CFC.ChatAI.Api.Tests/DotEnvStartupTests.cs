@@ -62,7 +62,25 @@ public sealed class DotEnvStartupTests
         {
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync();
-            Directory.Delete(directory, recursive: true);
+            await DeleteTempDirectoryAsync(directory);
+        }
+    }
+
+    // Windows can keep a killed process's working directory locked briefly after it exits,
+    // so retry the cleanup instead of failing an otherwise passing test on a temp folder.
+    private static async Task DeleteTempDirectoryAsync(string directory)
+    {
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                await Task.Delay(250);
+            }
         }
     }
 }
