@@ -1,514 +1,81 @@
-# CFC Chat-Talk - AI-Powered Documentation Chatbot
+# CFC Chat AI
 
-A Retrieval-Augmented Generation (RAG) chatbot system for CFC Technologies' animal feed software documentation. This FastAPI-based backend enables intelligent document search, Q&A capabilities, and video transcript processing through semantic search powered by Pinecone vector database.
+CFC Chat AI answers questions about CFC Technologies’ animal-feed software using retrieved documentation. The **Blazor Interactive Server** UI calls the **ASP.NET Core API** on the server. The API uses Supabase for authentication, profiles, chat history, feedback, and file storage; it embeds text locally with ONNX, searches Pinecone, and optionally uses Azure OpenAI to generate answers with citations. Python and React are [archived](.archive/README.md), not required to run either .NET host.
 
-## 📋 Table of Contents
+**Deployment status:** This repository has a .NET-only deployment path, not approval to switch live traffic. Before cutover, complete the [API cutover](docs/plan/internal-api-cutover.md) and [IIS/ARR acceptance](docs/plan/routing-and-hosting.md) checks against the intended host and providers. Video upload and some legacy endpoints are intentionally unavailable. Profile writes and account lifecycle operations default off.
 
-- [Project Overview](#project-overview)
-- [Key Components & Focus Areas](#key-components--focus-areas)
-- [Important Files to Review](#important-files-to-review)
-- [Credentials & Environment Setup](#credentials--environment-setup)
-- [Quick Start Guide](#quick-start-guide)
-- [Architecture Overview](#architecture-overview)
-- [API Endpoints](#api-endpoints)
-- [Next Steps & Improvements](#next-steps--improvements)
-- [Support & Contact](#support--contact)
-- [Project Status](#project-status)
----
+## Repository map
 
-<a id="quick-start-guide"></a>
-## 🚀 Quick Start Guide
+| Path | Purpose |
+| --- | --- |
+| [`CFC.ChatAI.slnx`](CFC.ChatAI.slnx) | Full .NET 10 solution |
+| [`src/`](src/) | API and Blazor entry points, chat and feedback, document and video processing, Pinecone and Supabase adapters |
+| [`tests/`](tests/) | .NET tests, JavaScript browser-bridge tests, and optional offline document-upload parity harness |
+| [`tools/`](tools/) | Architecture checks and retrieval/embedding diagnostics |
+| [`deployment/`](deployment/) | Windows publish script, IIS route allowlist, and deployment/rollback checklist |
+| [`docs/`](docs/) | Configuration guides, API and frontend notes, and migration records |
+| [`.archive/`](.archive/) | Legacy application, superseded deployment/setup guides, and rollback references |
 
-For a comprehensive guide on local development, CI/CD, and deployment overview, please see [**DEVELOPMENT_SETUP.md**](./DEVELOPMENT_SETUP.md).
+`models/` (local model assets), `data/` (local app state), `.env`, and build output are ignored. Use [the route inventory](docs/plan/routing-and-hosting-routes.md) for the API contract and edge routing; the .NET API does not serve the old Python Swagger UI.
 
-### Prerequisites
+## Local development
 
-- Python 3.10+
-- Pinecone API Key (Required)
-- OpenAI or Gemini API Key (Required for AI answers)
+1. Install the **.NET 10 SDK**. From the repository root, optionally copy [`.env.example`](.env.example) to `.env` (`Copy-Item .env.example .env` in PowerShell, `cp .env.example .env` from a POSIX shell). Do not overwrite an existing `.env`. Leave provider settings blank for liveness-only testing; fill them in for sign-in, chat, or uploads.
+2. Build the solution and start the API:
 
-### 3-Step Local Setup
-
-1. **Install Dependencies**:
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate  # macOS/Linux
-   # .venv\Scripts\activate   # Windows
-   pip install -r requirements.txt
+   ```sh
+   dotnet build CFC.ChatAI.slnx
+   dotnet run --project src/CFC.ChatAI.Api
    ```
 
-2. **Configure Environment**:
-   ```bash
-   cp .env.example .env
-   # Edit .env and add your PINECONE_API_KEY and OPENAI_API_KEY/GEMINI_API_KEY
+3. In a second terminal, start Blazor and open <http://localhost:5077/>. `/` and the legacy `/ui/` bookmark redirect to `/login`.
+
+   ```sh
+   dotnet run --project src/CFC.ChatAI.Web --launch-profile http
    ```
 
-3. **Run the App**:
-   ```bash
-   uvicorn main:app --reload
-   ```
-   Access the UI at [http://localhost:8000](http://localhost:8000).
+The API loads the root `.env` on startup without overwriting environment variables. Blazor does not load that file and does not need provider secrets. It connects to `http://127.0.0.1:5000` by default; if the API listener changes (`DOTNET_API_PORT` or `Api__Urls`), set `Backend__BaseUrl` in the Blazor process environment to the matching loopback HTTP or HTTPS base URL. No Node build, Python service, or CORS change is needed. Stop either host with Ctrl+C.
 
----
+Check <http://127.0.0.1:5000/api/health> for liveness without credentials. `/api/health/detailed` is for loopback diagnostics: inspect the `ok` field and dependency statuses, not just HTTP 200. Its Azure OpenAI check does not make a live completion. A credential-free Blazor host can render the login page but cannot authenticate.
 
-<a id="project-overview"></a>
-## 🎯 Project Overview
+## Configuration and feature availability
 
-**CFC Chat-Talk** is a production-ready MVP that transforms company documentation (DOC/DOCX/TXT) and video transcripts into a searchable knowledge base. Users can ask natural language questions and receive AI-powered answers with source citations.
+Use isolated development resources for testing, especially for writes. Get the correct project, index, bucket and key assignments from the project owner. Keep `.env` and provider secrets out of Git, the browser, and logs. Never log user tokens. In production, provide API secrets from a restricted service environment or a private `.env`, never from the IIS site directory.
 
-### Current Capabilities
+| Settings | What they enable |
+| --- | --- |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Set all three to map Supabase-backed routes: auth, profiles, sessions, invitations, admin reads and signed media. The anon key is client-facing; the service-role key bypasses RLS and is server-only. |
+| `SUPABASE_DOCUMENTS_BUCKET`, `SUPABASE_VIDEOS_BUCKET` | Supabase Storage areas; defaults are `cfc-docs` and `cfc-videos`. The legacy Python bucket settings are different. |
+| `PINECONE_API_KEY`, `PINECONE_INDEX_NAME`, `Embedding__ModelPath`, `Embedding__VocabularyPath` | Set all four in addition to Supabase for chat, feedback writes, vector stats and document mutations. `PINECONE_NAMESPACE` specifies the optional namespace. Use the matching 384-dimension model, vocabulary, and index. |
+| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENT` | Set all three for generated answers, or leave all three empty for extractive fallback. |
+| `PASSWORD_RESET_REDIRECT_URL` | Full Blazor `/reset-password` URL, allowed in Supabase; local default in the example is `http://localhost:5077/reset-password`. It replaces the old .NET use of `FRONTEND_BASE_URL`. See [email and signup setup](docs/EMAIL_SETUP.md). |
+| `Document__MaxUploadBytes`, `Document__LibreOfficePath` | One multipart document per request, 50 MiB default with 1 MiB HTTP overhead. Legacy `.doc` needs the LibreOffice executable; PDF extraction requires a text layer (no OCR). Supported formats and receipts are in the [upload guide](docs/admin-upload.md). |
+| `Api__AdminSettingsPath`, `Api__AccountLifecycleJournalDirectory` | Use private, persistent paths in deployed environments. The journal is required when lifecycle actions are enabled. |
 
-✅ **Document Processing**: Upload and ingest DOC/DOCX/TXT files with automatic chunking and image extraction  
-✅ **Semantic Search**: Vector-based search using Pinecone for finding relevant content  
-✅ **AI Q&A**: Generate answers using OpenAI/Gemini with context from retrieved documents  
-✅ **Video Processing**: Upload videos with Whisper transcription and searchable transcripts  
-✅ **Web UI**: React-based frontend for document uploads and chat interactions  
-✅ **Content Storage**: Local file storage with optional Supabase cloud integration  
+Follow [embedding setup](docs/rag/embeddings.md) to obtain `model.onnx` and `vocab.txt`; use absolute paths in `.env`. If upgrading a checkout with paths under `dotnet/models/`, update them to the new `models/` location. Missing required configuration leaves the corresponding routes unmapped (404); nonempty placeholder values do not establish connectivity.
 
-### Technology Stack
+Leave `Api__EnableDevIngest` and `Api__EnableDevDelete` off on shared hosts. Those development-only routes must never be exposed through a proxy. Enable `Api__EnableProfileWrites` only after [profile grant/RLS and route verification](docs/plan/supabase-profile-self-service-security.md). `Api__EnableAccountLifecycle` and `Api__EnablePermanentAccountDeletion` have their own [enablement and reconciliation checks](docs/complete/internal-api/internal-api-remaining-endpoints-delivery.md). Verify superuser protections in the actual database; do not assume archived schema and policy snapshots describe production. Document writes are not transactional across Storage, Pinecone and database rows, so stop writes for the affected ID and reconcile those stores after a partial failure or lost response before retrying.
 
-- **Backend**: FastAPI (Python)
-- **Vector Database**: Pinecone
-- **Embeddings**: sentence-transformers (`all-MiniLM-L6-v2`)
-- **LLM**: OpenAI GPT / Google Gemini (for answer generation)
-- **Frontend**: React 18 (served as static files)
-- **Storage**: Local filesystem + optional Supabase
-- **Video Transcription**: OpenAI Whisper
+## Testing and CI
 
+Run from the repository root:
 
-### API Endpoints
-
-Please refer to https://mnscu-my.sharepoint.com/:w:/r/personal/lm1263ei_go_minnstate_edu/Documents/CFC/Design%20Docs/Test%20Plan.docx?d=w660fa584e60b4c429a24b61283d471cc&csf=1&web=1&e=8Nj2SB for more details.  
-
-### Core Services
-
-| File | Purpose | Key Functionality |
-|------|---------|-------------------|
-| `app/services/chat_service.py` | Main chat business logic | `search_documents()`, `ask_question()` |
-| `app/services/document_processor.py` | Document parsing and chunking | `process_document()` |
-| `app/core/rag.py` | RAG pipeline implementation | `retrieve_context()`, `format_context()` |
-| `app/core/vector_store.py` | Pinecone integration | `query()`, `upsert_vectors()` |
-| `app/core/embeddings.py` | Embedding model wrapper | `encode_query()`, `encode_documents()` |
-
-### Content Storage
-
-| File | Purpose | Notes |
-|------|---------|-------|
-| `app/services/content_repository.py` | Local file storage | Default implementation |
-| `app/services/supabase_content_repository.py` | Supabase cloud storage | Optional, enabled via config |
-
-### Frontend
-
-| File | Purpose | Key Components |
-|------|---------|----------------|
-| `web/app.jsx` | Main React application | Login, Chat, Admin, Upload flows |
-| `web/styles.css` | Styling | All UI styles |
-| `web/index.html` | HTML entry point | React app container |
-
-### Configuration & Models
-
-| File | Purpose |
-|------|---------|
-| `app/api/models/requests.py` | Request models (SearchRequest, AskRequest, etc.) |
-| `app/api/models/responses.py` | Response models (SearchResponse, AskResponse, etc.) |
-
-### Documentation
-
-| File | Purpose |
-|------|---------|
-| `HANDOVER_DOCUMENT.md` | Comprehensive technical handover document |
-| `SETUP_GUIDE.md` | Quick setup instructions |
-
----
-
-<a id="credentials--environment-setup"></a>
-## 🔑 Credentials & Environment Setup
-
-### Required Environment Variables
-
-Create a `.env` file in the project root with the following variables:
-
-#### **Required Credentials** (Get from Dan Bates)
-
-```bash
-# Pinecone (REQUIRED for vector search)
-# Contact Dan Bates from CFC Tech to obtain these credentials
-PINECONE_API_KEY=your_pinecone_api_key_here
-PINECONE_INDEX_NAME=cfc-animal-feed-chatbot
-PINECONE_CLOUD=aws
-PINECONE_REGION=us-east-1
-
-# Optional: Separate index for videos
-PINECONE_VIDEO_INDEX_NAME=cfc-animal-feed-chatbot-videos
-PINECONE_NAMESPACE=your_namespace  # Optional
+```sh
+dotnet test CFC.ChatAI.slnx -c Release
+# Node.js 22+, no npm install needed
+node --test tests/CFC.ChatAI.Web.Tests/frontend-browser.test.mjs tests/CFC.ChatAI.Web.Tests/supabase-auth.test.mjs
+# Python 3.10+, standard library only
+python tools/check_supabase_boundary.py
 ```
 
-#### **Optional Credentials**
+[CI](docs/CICD_PLAN.md) runs these checks and stages the Windows IIS release. Tests do not depend on live credentials. Embedding and private document parity tests skip when the corresponding assets are absent. The [optional upload parity harness](docs/tests/document-upload-parity-report.md#reproduction-and-verification) runs synthetic inputs against both implementations. Neither local tests nor CI validate live provider policies, browser sign-in against the target project, or native IIS behavior.
 
-```bash
-# Supabase (for cloud storage - optional)
-# Contact Dan Bates from CFC Tech to obtain these credentials
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_ANON_KEY=your_supabase_anon_key
-SUPABASE_BUCKET=your_bucket_name
-SUPABASE_BUCKET_VIDEOS=your_videos_bucket_name
+## Windows deployment and operations
 
-# OpenAI (for AI-generated answers)
-# You can create your own account or ask Dan Bates
-OPENAI_API_KEY=your_openai_api_key_here
+Use the [.NET/IIS checklist](deployment/DOTNET-IIS.md) for one-time setup, staging, installation, smoke tests, updates, and rollback. The host needs IIS with WebSocket Protocol, the .NET 10 Hosting Bundle, URL Rewrite, ARR with proxying enabled, and NSSM for the loopback API. Publish both hosts from the same revision. IIS runs the published Blazor site at the HTTPS site root and proxies only approved API methods/paths; it does not fall back to Python. CI does not install or restart services on the VM.
 
-# Google Gemini (alternative to OpenAI)
-# You can create your own account
-GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-2.0-flash
-```
-
-### How to Get Credentials
-
-1. **Pinecone API Key** (REQUIRED): 
-   - **Contact Dan Bates from CFC Tech** to get access to the Pinecone API key and index details
-   - The existing Pinecone index is already configured with dimension `384` (matches `all-MiniLM-L6-v2` embedding model)
-   - You'll receive: `PINECONE_API_KEY`, `PINECONE_INDEX_NAME`, and other Pinecone configuration values
-
-2. **Supabase Credentials** (Optional):
-   - **Contact Dan Bates from CFC Tech** to get access to Supabase credentials
-   - You'll receive: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and bucket names
-   - These are optional - the system works with local file storage if Supabase is not configured
-
-3. **Gemini API Key** (Optional - Alternative to OpenAI):
-   - Get from [Google AI Studio](https://makersuite.google.com/app/apikey)
-   - Can be used instead of OpenAI for answer generation
-
-### Environment File Setup
-
-```bash
-# Windows (PowerShell)
-Copy-Item -LiteralPath '.env.example' -Destination '.env'
-
-# Windows (CMD)
-copy .env.example .env
-
-# macOS/Linux
-cp .env.example .env
-```
-
-Then edit `.env` and add your credentials.
-
----
-
-<a id="quick-start-guide"></a>
-## 🚀 Quick Start Guide
-
-For a comprehensive guide on local development, CI/CD, and deployment overview, please see [**DEVELOPMENT_SETUP.md**](./DEVELOPMENT_SETUP.md).
-
-### Prerequisites
-
-- Python 3.10+
-- Pinecone API Key (Required)
-- OpenAI or Gemini API Key (Required for AI answers)
-
-### 3-Step Local Setup
-
-1. **Install Dependencies**:
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate  # macOS/Linux
-   # .venv\Scripts\activate   # Windows
-   pip install -r requirements.txt
-   ```
-
-2. **Configure Environment**:
-   ```bash
-   cp .env.example .env
-   # Edit .env and add your PINECONE_API_KEY and OPENAI_API_KEY/GEMINI_API_KEY
-   ```
-
-3. **Run the App**:
-   ```bash
-   uvicorn main:app --reload
-   ```
-   Access the UI at [http://localhost:8000](http://localhost:8000).
-
----
-
-<a id="architecture-overview"></a>
-## 🏗️ Architecture Overview
-
-### System Flow: The RAG Loop
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant API as FastAPI (Backend)
-    participant Pinecone as Pinecone (Vector DB)
-    participant Supabase as Supabase (PostgreSQL)
-    participant LLM as Azure OpenAI / Gemini
-
-    User->>API: Asks Question
-    API->>API: Generate Query Embedding
-    API->>Pinecone: Semantic Search (Top-K)
-    Pinecone-->>API: Match IDs + Scores
-    API->>Supabase: Fetch Full Content & Metadata by IDs
-    Supabase-->>API: Document Chunks + Image Paths
-    API->>API: Optional: Feedback-based Re-ranking
-    API->>LLM: Send Prompt (Question + Grounded Context)
-    LLM-->>API: Generated Answer with Citations
-    API-->>User: Final Response (Text + Images/Videos)
-```
-
-<a id="important-files-to-review"></a>
-## 📁 Important Files to Review
-
-### Core Application Files
-
-| File | Purpose | Key Logic |
-|------|---------|-----------|
-| `main.py` | Application entry point and router registration | App lifecycle & CORS |
-| `app/config.py` | Centralized configuration (API keys, paths, settings) | Env var management |
-| `app/core/rag.py` | Core RAG logic: retrieval and context formatting | **Metadata fetch from Supabase** |
-| `app/services/chat_service.py` | Main orchestration for chat and search | Image ranking & LLM prompts |
-
-### Component Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      Frontend (React)                        │
-│  web/app.jsx - Login, Chat, Admin, Upload interfaces        │
-└───────────────────────┬─────────────────────────────────────┘
-                        │ HTTP/REST
-┌───────────────────────▼─────────────────────────────────────┐
-│                   FastAPI Backend                           │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐     │
-│  │ API Endpoints│  │   Services   │  │    Core      │     │
-│  │ - chat.py    │→ │ - chat_svc   │→ │ - rag.py     │     │
-│  │ - upload.py  │  │ - doc_proc   │  │ - embeddings│     │
-│  │ - ingest.py  │  │ - content_repo│ │ - vector_db  │     │
-│  └──────────────┘  └──────────────┘  └──────────────┘     │
-└───────────────────────┬───────────────────────┬─────────────┘
-                        │                       │
-        ┌───────────────▼──────────────┐  ┌─────▼──────────────┐
-        │       Vector Search          │  │  Relational/Auth   │
-        │  Pinecone (Vector DB)        │  │  Supabase (Postgres)│
-        └──────────────────────────────┘  └────────────────────┘
-```
-
-### Data Flow: Document Ingestion
-
-```
-Document Upload → DocumentProcessor → Text Cleaning → Chunking
-                                                         ↓
-                                              Generate Embeddings
-                                                         ↓
-    ┌────────────────────────────────────────────────────┴────────────────────────────────────┐
-    │                                                    │                                    │
-    ▼                                                    ▼                                    ▼
-Pinecone Index                              Supabase (PostgreSQL)                    Local FS / Storage
-(Vectors + IDs)                             (Content + Full Metadata)                (Originals + Images)
-```
-
-### Data Flow: Query Processing
-
-1. **User Query**: Received via `POST /api/chat/ask`.
-2. **Retrieval**: 
-   - Query is embedded using `all-MiniLM-L6-v2`.
-   - **Pinecone** returns IDs of the top 5-10 most similar chunks.
-   - **Supabase** is queried to fetch the actual text content and image paths for those specific IDs.
-3. **Synthesis**:
-   - `RAGPipeline` formats the context with `[CHUNK_ID]` markers for citation.
-   - **Azure OpenAI** (primary) or Gemini generates a grounded response.
-4. **Response**: Answer is returned with clickable citations and relevant document images.
-
----
-
-<a id="api-endpoints"></a>
-## 📡 API Endpoints
-
-### Document Management
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/files/upload` | POST | Upload single file with auto-ingestion |
-| `/api/ingest/document` | POST | Process document by filename |
-| `/api/ingest/bulk` | POST | Bulk process directory contents |
-
-### Search & Chat
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/chat/search` | POST | Semantic document search (returns chunks) |
-| `/api/chat/ask` | POST | Q&A with AI-generated answers |
-| `/api/chat/ask/video` | POST | Video transcript-specific Q&A |
-| `/api/chat/recommendations` | POST | Content recommendations based on query |
-| `/api/chat/sessions` | GET/POST | Chat session management |
-
-### Auth & Profile
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/auth/config` | GET | Supabase config for client |
-| `/api/auth/forgot-password` | POST | Password reset |
-| `/api/profile/me` | GET/PATCH | User profile |
-
-### Admin
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/admin/users` | GET | List all users |
-| `/api/admin/invite` | POST | Generate invitation code |
-| `/api/admin/settings` | GET/PATCH | Admin settings |
-| `/api/admin/ingestion/stats` | GET | Ingestion statistics |
-
-### System
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/health` | GET | Health check |
-| `/api/visibility/vector-store` | GET | Pinecone index statistics |
-
-### Video Processing
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/videos/upload` | POST | Video upload with Whisper transcription |
-
-### Interactive API Documentation
-
-Visit [http://localhost:8000/docs](http://localhost:8000/docs) for interactive Swagger UI documentation with request/response schemas.
-
----
-
-<a id="next-steps--improvements"></a>
-## 🎯 Next Steps & Improvements
-
-### Immediate Priorities
-
-1. **Implement Authentication** 🔐
-   - JWT-based auth system
-   - Role-based access control
-   - Secure API endpoints
-
-2. **Add Chat History** 💬
-   - Database schema for sessions/messages
-   - Backend persistence
-   - Frontend integration
-
-3. **Enhance Security** 🛡️
-   - Fix CORS configuration
-   - Add rate limiting
-   - Input validation and sanitization
-
-### Medium-Term Enhancements
-
-4. **Feedback System** ⭐
-   - Rating collection
-   - Analytics dashboard
-   - ML training data export
-
-5. **RAG Quality** 🧠
-   - Hybrid search (vector + keyword)
-   - Re-ranking models
-   - Better chunking strategies
-
-6. **Testing & Monitoring** 📊
-   - Comprehensive test suite
-   - Structured logging
-   - Performance metrics
-
-### Long-Term Goals
-
-7. **CFC Integration** 🔗
-   - Analytics platform integration
-   - Usage metrics dashboard
-   - Batch data exports
-
-8. **Performance** ⚡
-   - Redis caching
-   - Async processing
-   - Connection pooling
-
-9. **Documentation** 📚
-   - Architecture diagrams
-   - API reference
-   - Developer guides
-
----
-
-<a id="support--contact"></a>
-## 🆘 Support & Contact
-
-### Questions or Issues?
-
-**Contact**: **Dan Bates from CFC Tech**
-
-**Important**: Dan Bates is your primary contact for:
-- **Pinecone API credentials** (required)
-- **Supabase credentials** (optional)
-- Project architecture and design decisions
-- Integration requirements
-- Business logic and requirements
-- Technical clarifications
-
-For other credentials (OpenAI, Gemini), you can create your own accounts or ask Dan Bates if CFC has shared accounts.
-
-### Additional Resources
-
-- **Technical Handover**: See `HANDOVER_DOCUMENT.md` for comprehensive technical details
-- **Setup Guide**: See `SETUP_GUIDE.md` for quick setup instructions
-- **API Docs**: Visit `/docs` endpoint when server is running
-- **Code Comments**: Most files have inline documentation
-
-### Common Issues
-
-**Pinecone Connection Errors**:
-- **Contact Dan Bates** if you don't have the Pinecone API key
-- Verify `PINECONE_API_KEY` is set correctly in `.env`
-- Check index name matches the one provided by Dan Bates
-- Ensure index dimension is `384`
-
-**Document Processing Fails**:
-- Ensure Office/LibreOffice is installed for `.doc` files
-- Check file permissions in `data/documents/` directory
-- Review logs for specific error messages
-
-**No Search Results**:
-- Verify documents have been ingested (`/api/visibility/vector-store`)
-- Check Pinecone index has vectors
-- Try different query keywords
-
-**Frontend Not Loading**:
-- Ensure server is running: `http://localhost:8000`
-- Check browser console for errors
-- Verify `CORS_ORIGINS` in `.env` includes your domain in production
-
----
-
-<a id="project-status"></a>
-## 📝 Project Status
-
-**Current Version**: 1.0.0  
-**Status**: Functional MVP - Ready for production enhancements  
-**Last Updated**: See git commit history
-
-### What's Working ✅
-
-- Document ingestion and processing
-- Vector search with Pinecone
-- AI-powered Q&A
-- Video transcription
-- Web UI for uploads and chat
-- Local and cloud storage options
-
-### What Needs Work 🚧
-
-- Authentication and authorization
-- Chat history persistence
-- Feedback collection system
-- Enhanced RAG quality
-- Comprehensive testing
-- Production monitoring
-
-
-
----
-
-**Built for CFC Technologies** 🚀
+- **Access:** Ask client IT or the project owner for the current site URL, VPN instructions if it is private, and the approved administrator access path. Connect to the approved network before opening the site. Do not expose RDP or the loopback API publicly. Use Supabase sign-in; an authorized admin adds an invitation for new users, then shares the site's URL. See [email setup](docs/EMAIL_SETUP.md) for registration and recovery. Transfer administrator access through the approved credential store, not a handover document or shared inbox password.
+- **Update:** Stage a new release using `deployment/Publish-DotnetIis.ps1`. Pause writes and drain requests before switching IIS and the API to the matching release. Preserve the private `.env`, settings and journal, model assets, IIS bindings, rollback release, and Data Protection keys. After an API configuration change, restart `CFCChatApi`; do not redeploy or rebuild solely to change secrets.
+- **Check and diagnose:** On the host, `Get-Service CFCChatApi` and `Invoke-RestMethod http://127.0.0.1:5000/api/health` check the service and listener. Check the same health route through the IIS hostname, then test the UI, sign-in and relevant workflows. Inspect the configured NSSM stdout/stderr logs and the Windows Application event log. If Blazor repeatedly reconnects, check WebSockets and `/_blazor` before changing provider settings. If sign-in or recovery fails, check `/api/auth/config` on the API and the Supabase redirect settings. If search returns no results, check the model, index, namespace and ingested data rather than treating liveness as readiness.
+- **Domain or HTTPS change:** Coordinate DNS, certificate and firewall/NSG settings with client IT. Update the IIS bindings, Supabase Site URL and redirect allowlist, and `PASSWORD_RESET_REDIRECT_URL`, then verify sign-in and email links through the new origin. Keep the site on its approved network until cutover is authorized.
+- **Rollback:** Restore the prior IIS rules, site, and matching API/backend together. Reconcile any interrupted provider writes first; rolling back the binaries does not undo provider mutations. Use the [rollback checklist](deployment/DOTNET-IIS.md#updates-and-rollback), not the archived Python deployment scripts.
